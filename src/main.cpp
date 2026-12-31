@@ -248,8 +248,7 @@ void setup() {
   server.addHandler(&ws);
 
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* req) {
-    AsyncWebServerResponse* res = req->beginResponse_P(200, "text/html", INDEX_HTML);
-    req->send(res);
+    req->send(200, "text/html", String(FPSTR(INDEX_HTML)));
   });
 
   server.on("/update", HTTP_POST,
