@@ -11,6 +11,7 @@
 #include "preset.h"
 #include "preset_store.h"
 #include "audio_dsp.h"
+#include "ui_display.h"
 
 // ===== PINOUT SPI SD CARD (Shared SPI dengan LCD 2.8") =====
 #define SPI_SCK    12
@@ -22,7 +23,7 @@
 static const char* AP_SSID = "AMP-FX-DSP09";
 static const char* AP_PASS = "12345678";
 
-// ===== SHARED GLOBALS (dirujuk oleh preset_store.h & audio_dsp.h) =====
+// ===== SHARED GLOBALS =====
 SemaphoreHandle_t g_spiMutex = nullptr;
 volatile uint8_t g_activePresetIdx = 0;
 volatile bool g_audioMuted = false;
@@ -60,7 +61,6 @@ static void broadcastState() {
   ws.textAll(json);
 }
 
-// ===== OTA UPDATE DARI SD CARD (/firmware.bin) =====
 static bool updateFromSD(const char* path = "/firmware.bin") {
   if (!statusInfo.sdMounted) return false;
   if (!lockSpi(500)) return false;
@@ -76,9 +76,7 @@ static bool updateFromSD(const char* path = "/firmware.bin") {
   g_audioMuted = true;
   vTaskDelay(pdMS_TO_TICKS(50));
 
-  Serial.printf("OTA SD mulai: %s (%u bytes)\n", path, (unsigned)fwSize);
   if (!Update.begin(fwSize)) {
-    Serial.printf("Update.begin gagal: %s\n", Update.errorString());
     fw.close();
     unlockSpi();
     g_audioMuted = false;
@@ -93,22 +91,20 @@ static bool updateFromSD(const char* path = "/firmware.bin") {
     SD.remove("/firmware.bak");
     SD.rename(path, "/firmware.bak");
     unlockSpi();
-    Serial.println("OTA SD SUKSES! Restart...");
     delay(400);
     ESP.restart();
     return true;
   }
 
-  Serial.printf("OTA SD gagal: %s\n", Update.errorString());
   unlockSpi();
   g_audioMuted = false;
   return false;
 }
 
-// ===== WEBSOCKET HANDLER =====
 static void onWsEvent(AsyncWebSocket* srv, AsyncWebSocketClient* client,
                       AwsEventType type, void* arg, uint8_t* data, size_t len) {
   (void)srv;
+  (void)client;
   (void)arg;
 
   if (type == WS_EVT_CONNECT) {
@@ -155,7 +151,6 @@ static void onWsEvent(AsyncWebSocket* srv, AsyncWebSocketClient* client,
   }
 }
 
-// ===== WEB MONITOR + OTA WEB =====
 static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AMP FX DSP-09</title>
@@ -217,9 +212,11 @@ void setup() {
   g_spiMutex = xSemaphoreCreateMutex();
   statusInfo.psramReady = psramFound();
 
+  initDisplay();
+  showBootAnimation();
+
   initDefaultPresets();
 
-  // Shared SPI + microSD
   SPI.begin(SPI_SCK, SPI_MISO, SPI_MOSI, SD_CS);
   if (lockSpi(500)) {
     statusInfo.sdMounted = SD.begin(SD_CS, SPI, 20000000);
@@ -238,17 +235,14 @@ void setup() {
     }
   }
 
-  // Audio I2S + PSRAM delay di Core 1
   if (initAudioDSP()) {
     xTaskCreatePinnedToCore(audioDspTask, "audio_dsp", 8192, nullptr, configMAX_PRIORITIES - 2, nullptr, 1);
   } else {
     statusInfo.lastMsg = "I2S ERR";
   }
 
-  // Wi-Fi AP + Web Monitor + OTA Web
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
-  Serial.printf("AP: %s | IP: %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
 
   ws.onEvent(onWsEvent);
   server.addHandler(&ws);
@@ -276,11 +270,9 @@ void setup() {
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
       }
       if (!Update.hasError() && Update.write(data, len) != len) Update.printError(Serial);
-      if (final) {
-        if (!Update.end(true)) {
-          Update.printError(Serial);
-          g_audioMuted = false;
-        }
+      if (final && !Update.end(true)) {
+        Update.printError(Serial);
+        g_audioMuted = false;
       }
     }
   );
@@ -290,5 +282,6 @@ void setup() {
 
 void loop() {
   ws.cleanupClients();
+  updateMainDisplay(g_activePresetIdx, statusInfo.sdMounted, statusInfo.psramReady, statusInfo.lastMsg);
   vTaskDelay(pdMS_TO_TICKS(50));
 }
